@@ -1,0 +1,68 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dora-roi-xbrl"
+version = "0.1.0"
+description = "Zero-dependency EBA DPM 4.0 DORA Register of Information (RoI) xBRL-CSV pre-submission validator CLI (ITS (EU) 2024/2956)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+  { name = "Everlasting Data Labs", email = "11703100+cuhuuhoang@users.noreply.github.com" },
+]
+maintainers = [
+  { name = "Everlasting Data Labs", email = "11703100+cuhuuhoang@users.noreply.github.com" },
+]
+keywords = [
+  "dora",
+  "eba",
+  "xbrl-csv",
+  "xbrl",
+  "roi",
+  "register-of-information",
+  "dpm-4.0",
+  "eu-2024-2956",
+  "lei",
+  "iso-17442",
+  "regtech",
+  "compliance",
+  "cssf",
+  "bafin",
+  "afm",
+  "cbi",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Financial and Insurance Industry",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Information Technology",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Office/Business :: Financial",
+  "Topic :: Software Development :: Quality Assurance",
+  "Topic :: Utilities",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://doraroi.cuhuuhoang.com"
+Repository = "https://github.com/everlasting-data-labs/dora-roi-xbrl"
+"Bug Tracker" = "https://github.com/everlasting-data-labs/dora-roi-xbrl/issues"
+"Browser-Local Converter & GLEIF Studio" = "https://doraroi.cuhuuhoang.com"
+
+[project.scripts]
+dora-roi = "dora_roi_xbrl.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
