@@ -56,7 +56,7 @@ dependencies = []
 Homepage = "https://doraroi.cuhuuhoang.com"
 Repository = "https://github.com/everlasting-data-labs/dora-roi-xbrl"
 "Bug Tracker" = "https://github.com/everlasting-data-labs/dora-roi-xbrl/issues"
-"Browser-Local Converter & GLEIF Studio" = "https://doraroi.cuhuuhoang.com"
+"Web Studio" = "https://doraroi.cuhuuhoang.com"
 
 [project.scripts]
 dora-roi = "dora_roi_xbrl.cli:main"
