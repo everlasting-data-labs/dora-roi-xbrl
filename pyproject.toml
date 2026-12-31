@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dora-roi-xbrl"
-version = "0.1.0"
-description = "Zero-dependency EBA DPM 4.0 DORA Register of Information (RoI) xBRL-CSV pre-submission validator CLI (ITS (EU) 2024/2956)"
+version = "0.2.0"
+description = "Zero-dependency EBA DPM 4.0 DORA Register of Information (RoI) xBRL-CSV pre-submission validator CLI & GitHub Action (ITS (EU) 2024/2956)"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -33,6 +33,8 @@ keywords = [
   "bafin",
   "afm",
   "cbi",
+  "github-actions",
+  "sarif",
 ]
 classifiers = [
   "Development Status :: 4 - Beta",

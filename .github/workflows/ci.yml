@@ -4,12 +4,14 @@ on:
   push:
     branches: ["main"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   test:
+    name: Python ${{ matrix.python-version }} Unit Tests & Wheel Check
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -35,5 +37,125 @@ jobs:
           dora-roi --version
           dora-roi demo --json
           dora-roi demo -o demo-package.zip
-          dora-roi validate demo-package.zip --strict --json
+          dora-roi validate demo-package.zip --strict --sarif demo-out.sarif --json-out demo-out.json --summary-out demo-summary.md
+          test -s demo-out.sarif
+          test -s demo-out.json
+          test -s demo-summary.md
           dora-roi lei 7LTWFZYICNSX8D621K86
+
+  verify-action-metadata:
+    name: Validate GitHub Actions Marketplace Metadata
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check action.yml Marketplace limits & script-injection safety
+        run: |
+          python - <<'PY'
+          import re
+          text = open("action.yml", encoding="utf-8").read()
+          name = re.search(r'^name:\s*"([^"]+)"', text, re.M)
+          desc = re.search(r'^description:\s*"([^"]+)"', text, re.M)
+          icon = re.search(r'^\s+icon:\s*"([^"]+)"', text, re.M)
+          color = re.search(r'^\s+color:\s*"([^"]+)"', text, re.M)
+          assert name and 1 <= len(name.group(1)) <= 100, "Invalid action name"
+          assert desc and 1 <= len(desc.group(1)) <= 125, f"Description exceeds 125 chars: {len(desc.group(1)) if desc else 0}"
+          assert icon and icon.group(1), "Missing branding.icon"
+          assert color and color.group(1) in {"white", "black", "yellow", "blue", "green", "orange", "red", "purple", "gray-dark"}, "Invalid branding.color"
+          # Ensure no raw ${{ inputs.* }} interpolation inside run: shell blocks
+          for block in re.findall(r'run:\s*\|\n((?:[ \t]+.*\n?)*)', text):
+              assert "${{ inputs." not in block, "Unsafe direct inputs interpolation inside run block"
+          print(f"action.yml OK: name={len(name.group(1))} chars, description={len(desc.group(1))} chars, branding={icon.group(1)}/{color.group(1)}")
+          PY
+
+  test-github-action:
+    name: E2E Test Composite GitHub Action (Pass + SARIF + Failure Gate)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run composite action on built-in 15-table demo package
+        id: demo-pass
+        uses: ./
+        with:
+          path: demo
+          strict: "true"
+          sarif-output: demo-action.sarif
+          json-output: demo-action.json
+
+      - name: Verify PASS outputs and valid SARIF 2.1.0 artifact
+        shell: bash
+        env:
+          OUT_VALID: ${{ steps.demo-pass.outputs.valid }}
+          OUT_VERDICT: ${{ steps.demo-pass.outputs.verdict }}
+          OUT_SCORE: ${{ steps.demo-pass.outputs.score }}
+          OUT_ERRORS: ${{ steps.demo-pass.outputs.errors }}
+          OUT_TABLES: ${{ steps.demo-pass.outputs.populated-tables }}
+          OUT_SARIF: ${{ steps.demo-pass.outputs.sarif-file }}
+          OUT_JSON: ${{ steps.demo-pass.outputs.json-file }}
+        run: |
+          python - <<'PY'
+          import json, os
+          assert os.environ["OUT_VALID"] == "true", os.environ["OUT_VALID"]
+          assert os.environ["OUT_VERDICT"] == "PASS", os.environ["OUT_VERDICT"]
+          assert os.environ["OUT_SCORE"] == "100", os.environ["OUT_SCORE"]
+          assert os.environ["OUT_ERRORS"] == "0", os.environ["OUT_ERRORS"]
+          assert os.environ["OUT_TABLES"] == "15", os.environ["OUT_TABLES"]
+          sarif = json.load(open(os.environ["OUT_SARIF"], encoding="utf-8"))
+          assert sarif["version"] == "2.1.0"
+          assert len(sarif["runs"][0]["tool"]["driver"]["rules"]) >= 10
+          assert sarif["runs"][0]["results"] == []
+          rep = json.load(open(os.environ["OUT_JSON"], encoding="utf-8"))
+          assert rep["valid"] is True and rep["score"] == 100
+          print("PASS E2E action verification OK")
+          PY
+
+      - name: Generate mutated invalid package (Error 714 + UTF-8 BOM)
+        env:
+          PYTHONPATH: src
+        run: |
+          python - <<'PY'
+          import zipfile
+          from dora_roi_xbrl.demo import SYNTHETIC_LEIS, build_demo_files
+          from dora_roi_xbrl.lei import compute_valid_lei
+          from dora_roi_xbrl.loader import UTF8_BOM
+          root, files = build_demo_files()
+          other_lei = compute_valid_lei("529900ACTIONFAIL01")
+          files["reports/parameters.csv"] = files["reports/parameters.csv"].decode("utf-8").replace(
+              SYNTHETIC_LEIS["parent_bank"], other_lei, 1
+          ).encode("utf-8")
+          files["reports/b_01.01.csv"] = UTF8_BOM + files["reports/b_01.01.csv"]
+          with zipfile.ZipFile("broken-dora.zip", "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for rel, data in files.items():
+                  zf.writestr(f"{root}/{rel}", data)
+          PY
+
+      - name: Run composite action in advisory mode on broken ZIP
+        id: broken-check
+        uses: ./
+        with:
+          path: broken-dora.zip
+          fail-on-error: "false"
+          sarif-output: broken-action.sarif
+
+      - name: Verify FAIL outputs and SARIF findings for Error 714 & BOM
+        shell: bash
+        env:
+          OUT_VALID: ${{ steps.broken-check.outputs.valid }}
+          OUT_VERDICT: ${{ steps.broken-check.outputs.verdict }}
+          OUT_ERRORS: ${{ steps.broken-check.outputs.errors }}
+          OUT_SARIF: ${{ steps.broken-check.outputs.sarif-file }}
+        run: |
+          python - <<'PY'
+          import json, os
+          assert os.environ["OUT_VALID"] == "false", os.environ["OUT_VALID"]
+          assert os.environ["OUT_VERDICT"] == "FAIL", os.environ["OUT_VERDICT"]
+          assert int(os.environ["OUT_ERRORS"]) >= 2, os.environ["OUT_ERRORS"]
+          sarif = json.load(open(os.environ["OUT_SARIF"], encoding="utf-8"))
+          rule_ids = {r["ruleId"] for r in sarif["runs"][0]["results"]}
+          assert "EBA-ERR-714" in rule_ids, rule_ids
+          assert "EBA-PKG-BOM" in rule_ids, rule_ids
+          print("FAIL E2E SARIF verification OK:", sorted(rule_ids))
+          PY

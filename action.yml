@@ -1,0 +1,139 @@
+name: "DORA RoI xBRL-CSV Validator (EBA DPM 4.0)"
+description: "Offline EU DORA RoI xBRL-CSV EBA DPM 4.0 validator (Error 714/805/807/808, LEI MOD-97) with SARIF 2.1.0 & Step Summary."
+author: "Everlasting Data Labs"
+branding:
+  icon: "check-circle"
+  color: "blue"
+
+inputs:
+  path:
+    description: "Path to EU DORA RoI xBRL-CSV .zip archive or unpacked package directory (or 'demo' for built-in 15-table self-test)"
+    required: true
+  strict:
+    description: "Treat EBA warnings (e.g. B_01.03 empty branches or LF line endings) as failures (true | false)"
+    required: false
+    default: "false"
+  fail-on-error:
+    description: "Fail the workflow step (exit 1) when blocking validation errors occur (true | false)"
+    required: false
+    default: "true"
+  sarif-output:
+    description: "Optional output path for SARIF 2.1.0 report for GitHub Code Scanning (e.g. dora-roi-results.sarif)"
+    required: false
+    default: ""
+  upload-sarif:
+    description: "Upload SARIF 2.1.0 findings to GitHub Security -> Code Scanning (requires security-events: write)"
+    required: false
+    default: "false"
+  sarif-category:
+    description: "SARIF category identifier when validating multiple DORA entities in the same repository"
+    required: false
+    default: "dora-roi-xbrl"
+  json-output:
+    description: "Optional output path for machine-readable JSON validation report"
+    required: false
+    default: ""
+  python-version:
+    description: "Python 3.10+ version used to execute the zero-dependency validator"
+    required: false
+    default: "3.12"
+
+outputs:
+  valid:
+    description: "true if validation passed (respecting strict mode), false otherwise"
+    value: ${{ steps.validate.outputs.valid }}
+  verdict:
+    description: "PASS or FAIL"
+    value: ${{ steps.validate.outputs.verdict }}
+  score:
+    description: "DORA pre-submission readiness score (0-100)"
+    value: ${{ steps.validate.outputs.score }}
+  errors:
+    description: "Count of blocking EBA DPM 4.0 validation errors"
+    value: ${{ steps.validate.outputs.errors }}
+  warnings:
+    description: "Count of non-blocking EBA validation warnings"
+    value: ${{ steps.validate.outputs.warnings }}
+  populated-tables:
+    description: "Number of populated DORA templates out of 15 (b_01.01-b_99.01)"
+    value: ${{ steps.validate.outputs.populated-tables }}
+  total-rows:
+    description: "Total data rows validated across all 15 DORA templates"
+    value: ${{ steps.validate.outputs.total-rows }}
+  sarif-file:
+    description: "Path to generated SARIF 2.1.0 report (empty if disabled)"
+    value: ${{ steps.validate.outputs.sarif-file }}
+  json-file:
+    description: "Path to generated JSON report (empty if disabled)"
+    value: ${{ steps.validate.outputs.json-file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Validate EU DORA RoI xBRL-CSV package (EBA DPM 4.0)
+      id: validate
+      shell: bash
+      env:
+        DORA_PATH: ${{ inputs.path }}
+        DORA_STRICT: ${{ inputs.strict }}
+        DORA_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        DORA_SARIF_OUTPUT: ${{ inputs.sarif-output }}
+        DORA_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
+        DORA_JSON_OUTPUT: ${{ inputs.json-output }}
+        PYTHONPATH: ${{ github.action_path }}/src
+      run: |
+        SARIF_TARGET="$DORA_SARIF_OUTPUT"
+        if [ "$DORA_UPLOAD_SARIF" = "true" ] && [ -z "$SARIF_TARGET" ]; then
+          SARIF_TARGET="dora-roi-results.sarif"
+        fi
+
+        if [ "$DORA_PATH" = "demo" ]; then
+          ARGS=(demo --github-actions --no-color)
+        else
+          ARGS=(validate "$DORA_PATH" --github-actions --no-color)
+        fi
+
+        if [ "$DORA_STRICT" = "true" ]; then
+          ARGS+=(--strict)
+        fi
+        if [ -n "$SARIF_TARGET" ]; then
+          ARGS+=(--sarif "$SARIF_TARGET")
+        fi
+        if [ -n "$DORA_JSON_OUTPUT" ]; then
+          ARGS+=(--json-out "$DORA_JSON_OUTPUT")
+        fi
+
+        set +e
+        python -m dora_roi_xbrl "${ARGS[@]}"
+        CODE=$?
+        set -e
+
+        echo "deferred-exit-code=$CODE" >> "$GITHUB_OUTPUT"
+
+        if [ "$DORA_FAIL_ON_ERROR" = "false" ]; then
+          exit 0
+        fi
+        if [ "$DORA_UPLOAD_SARIF" = "true" ]; then
+          exit 0
+        fi
+        exit "$CODE"
+
+    - name: Upload SARIF 2.1.0 to GitHub Code Scanning
+      if: inputs.upload-sarif == 'true' && steps.validate.outputs.sarif-file != ''
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.validate.outputs.sarif-file }}
+        category: ${{ inputs.sarif-category }}
+
+    - name: Enforce DORA RoI validation exit status after SARIF upload
+      if: inputs.upload-sarif == 'true' && inputs.fail-on-error != 'false' && steps.validate.outputs.deferred-exit-code != '0'
+      shell: bash
+      env:
+        DORA_DEFERRED_EXIT: ${{ steps.validate.outputs.deferred-exit-code }}
+      run: |
+        exit "${DORA_DEFERRED_EXIT:-1}"

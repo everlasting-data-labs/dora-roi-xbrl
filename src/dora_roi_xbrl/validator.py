@@ -43,6 +43,56 @@ ENTITY_TYPE_RE = re.compile(r"^eba_CT:[A-Za-z0-9_]+$")
 CODE_TYPE_RE = re.compile(r"^eba_qCO:[A-Za-z0-9_]+$")
 QUALITATIVE_RE = re.compile(r"^eba_ZZ:[A-Za-z0-9_]+$")
 EBA_ANY_RE = re.compile(r"^eba_[A-Za-z]+:[A-Za-z0-9_]+$")
+EUID_OR_REG_RE = re.compile(r"^[A-Z]{2}[A-Z0-9._-]*\.[A-Z0-9]+|^(DE|FR|LU|NL|IE|BE|AT|ES|IT)[A-Z0-9]{6,14}$", re.IGNORECASE)
+
+
+def _check_code_type_consistency(
+    id_val: str,
+    code_type: str,
+    table_id: str,
+    row_num: int,
+    id_col: str,
+    type_col: str,
+    issues: list[ValidationIssue],
+) -> None:
+    ident = (id_val or "").strip()
+    ctype = (code_type or "").strip()
+    if not ident or not ctype:
+        return
+    lei_check = validate_lei(ident)
+    if ctype == "eba_qCO:qx2000":
+        if not lei_check.valid and EUID_OR_REG_RE.match(ident):
+            issues.append(
+                ValidationIssue(
+                    rule_id="EBA-QCO-02",
+                    severity="error",
+                    table=table_id,
+                    row=row_num,
+                    column=type_col,
+                    value=f"{ident} ({ctype})",
+                    message=(
+                        f"Identifier '{ident}' matches an EUID/CRN/VAT pattern rather than a 20-char LEI, "
+                        f"but {type_col} is set to eba_qCO:qx2000 (LEI)."
+                    ),
+                    hint="Use eba_qCO:qx2001 (EUID), eba_qCO:qx2002 (CRN), or eba_qCO:qx2003 (VAT), or provide an active LEI.",
+                )
+            )
+    elif ctype in {"eba_qCO:qx2001", "eba_qCO:qx2002", "eba_qCO:qx2003"} and lei_check.valid:
+        issues.append(
+            ValidationIssue(
+                rule_id="EBA-QCO-02",
+                severity="error",
+                table=table_id,
+                row=row_num,
+                column=type_col,
+                value=f"{ident} ({ctype})",
+                message=(
+                    f"Identifier '{ident}' in {table_id}.{id_col} is a valid ISO 17442 LEI (MOD 97-10), "
+                    f"but {type_col} is set to {ctype}."
+                ),
+                hint="Change code type to eba_qCO:qx2000 (LEI).",
+            )
+        )
 
 
 @dataclass(frozen=True)
@@ -708,6 +758,23 @@ def validate_package(pkg: LoadedPackage) -> ValidationReport:
                 )
             )
 
+        if tdef.id == "b_01.03" and len(rows) == 0:
+            issues.append(
+                ValidationIssue(
+                    rule_id="EBA-WARN-B0103",
+                    severity="warning",
+                    table="b_01.03",
+                    message=(
+                        "Optional template B_01.03 (List of Branches) has 0 rows "
+                        "(expected non-blocking soft-warning for single-entity firms without cross-border branches)."
+                    ),
+                    hint=(
+                        "Matches BaFin/EBA DPM 4.0 Errata 5 guidance: keep B_01.03=true in FilingIndicators.csv "
+                        "with header-only b_01.03.csv if no branches exist."
+                    ),
+                )
+            )
+
         if tdef.id == "b_01.01" and len(rows) > 1:
             issues.append(
                 ValidationIssue(
@@ -729,17 +796,33 @@ def validate_package(pkg: LoadedPackage) -> ValidationReport:
                 val = (row.get(col.code) or "").strip()
 
                 if col.required and not val:
-                    issues.append(
-                        ValidationIssue(
-                            rule_id="EBA-REQ-01",
-                            severity="error",
-                            table=tdef.id,
-                            row=row_num,
-                            column=col.code,
-                            message=f"Missing mandatory field {tdef.template_id}.{col.code} ({col.label}).",
-                            hint=f"Example: {col.example}" if col.example else None,
+                    if col.primary_key:
+                        issues.append(
+                            ValidationIssue(
+                                rule_id="EBA-ERR-805",
+                                severity="error",
+                                table=tdef.id,
+                                row=row_num,
+                                column=col.code,
+                                message=(
+                                    f"EBA Error 805: Blank primary key column {tdef.template_id}.{col.code} ({col.label}). "
+                                    "Empty open-table keys cause NCA ingestion rejection and cascading Error 807 failures."
+                                ),
+                                hint=f"Populate unique key (e.g. {col.example})." if col.example else None,
+                            )
                         )
-                    )
+                    else:
+                        issues.append(
+                            ValidationIssue(
+                                rule_id="EBA-REQ-01",
+                                severity="error",
+                                table=tdef.id,
+                                row=row_num,
+                                column=col.code,
+                                message=f"Missing mandatory field {tdef.template_id}.{col.code} ({col.label}).",
+                                hint=f"Example: {col.example}" if col.example else None,
+                            )
+                        )
                     continue
 
                 if val:
@@ -839,6 +922,24 @@ def validate_package(pkg: LoadedPackage) -> ValidationReport:
                     message=f"Entity maintaining register ({main_lei}) must also appear in B_01.02 (scope of consolidation).",
                 )
             )
+
+    # EBA Error 805 entity-scope consistency: IND filing cannot declare multiple entities in B_01.02
+    if meta.scope == "IND" and len(b0102) > 1:
+        checks_evaluated += 1
+        issues.append(
+            ValidationIssue(
+                rule_id="EBA-ERR-805",
+                severity="error",
+                table="b_01.02",
+                column="c0010",
+                value=f"{len(b0102)} entities (scope=IND)",
+                message=(
+                    f"EBA Error 805: Entity scope inconsistency — parameters.csv declares Individual scope (.IND), "
+                    f"but B_01.02 contains {len(b0102)} entities."
+                ),
+                hint="Switch parameters.csv Scope to .CON (Consolidated) or limit B_01.02 to the single reporting entity.",
+            )
+        )
 
     # VR_02: B_01.02 deletion date (c0090) >= integration date (c0080)
     for row_num, r in enumerate(b0102, start=1):
@@ -976,6 +1077,9 @@ def validate_package(pkg: LoadedPackage) -> ValidationReport:
     # VR_07: B_05.01 provider LEI MOD-97 & ultimate parent conditional check
     for row_num, r in enumerate(b0501, start=1):
         checks_evaluated += 2
+        _check_code_type_consistency(
+            r.get("c0010") or "", r.get("c0020") or "", "b_05.01", row_num, "c0010", "c0020", issues
+        )
         if (r.get("c0020") or "").strip() == "eba_qCO:qx2000" and (r.get("c0010") or "").strip():
             check = validate_lei(r["c0010"])
             if not check.valid:
