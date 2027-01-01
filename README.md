@@ -146,6 +146,8 @@ dora-roi lei 529900BADLEICHECK000 --json
 | **EBA Closed-List Prefixes** | `EBA-GA-01..02`, `EBA-CU-01..02`, `EBA-CT-01`, `EBA-CO-01`, `EBA-QCO-01`, `EBA-TA-01`, `EBA-BT-01`, `EBA-ZZ-01`, `EBA-DATE-01`, `EBA-NUM-01`, `EBA-INT-01` | Strict prefixes `eba_GA:<ISO-3166-1-alpha-2>`, `eba_CU:<ISO-4217>`, `eba_CT:x*`, `eba_CO:x1\|x2\|x3`, `eba_qCO:qx2000..qx2005`, Annex III `eba_TA:S01..S19`, `eba_BT:x28\|x29\|x21`, `eba_ZZ:x*`, ISO 8601 dates (incl. `9999-12-31`). |
 | **Conditional Rules & PKs** | `EBA-TBL-01`, `EBA-REQ-01`, `EBA-PK-01`, `EBA-VR-001`, `EBA-VR-01..12` | Duplicate PKs, `B_01.01` singleton + inclusion in `B_01.02` (`VR_01`), date order (`VR_02`, `VR_04`), subsequent contract overarching ref (`VR_03`), data storage `eba_BT:x28` requiring `c0150/c0160/c0170` (`VR_05A–C`), branch code (`VR_06`), parent code type (`VR_07`), supply-chain rank & subcontractor recipient (`VR_08A/B`), critical function reason (`VR_09`), mandatory `B_07.01` assessment for Critical/Important Functions (`VR_10`), non-substitutable reason (`VR_11`), contract completeness warnings (`VR_12A–C`). |
 
+See the full **[2027 EBA DPM 4.0 Error Codes & Remediation Guide](docs/eba-error-codes-2027.md)** for `Error 714`, `Error 805`, `Error 807`, `Error 808`, `v4701_m` / GLEIF `LAPSED` LEI fixes, and the Jan 18 – Mar 31, 2027 EU NCA filing calendar.
+
 ---
 
 ## Python Library API
