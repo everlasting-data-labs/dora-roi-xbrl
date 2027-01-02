@@ -1,0 +1,171 @@
+name: Publish GHCR Container
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "Dockerfile"
+      - ".dockerignore"
+      - "pyproject.toml"
+      - "src/**"
+      - ".github/workflows/publish-ghcr.yml"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build-test-publish:
+    name: Build, Hardened Smoke-Test & Publish Multi-Arch GHCR Image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract package version and lowercase repository name
+        id: meta
+        run: |
+          python3 - <<'PY'
+          import os, re
+          text = open("pyproject.toml", encoding="utf-8").read()
+          m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
+          assert m, "Could not find version in pyproject.toml"
+          ver = m.group(1)
+          parts = ver.split(".")
+          minor = f"{parts[0]}.{parts[1]}" if len(parts) >= 2 else ver
+          short_sha = os.environ["GITHUB_SHA"][:7]
+          repo_lower = os.environ["GITHUB_REPOSITORY"].lower()
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"version={ver}\n")
+              fh.write(f"minor={minor}\n")
+              fh.write(f"short_sha={short_sha}\n")
+              fh.write(f"repo_lower={repo_lower}\n")
+          print(f"Resolved image=ghcr.io/{repo_lower} version={ver} minor={minor} sha={short_sha}")
+          PY
+
+      - name: Set up QEMU (multi-arch linux/amd64 + linux/arm64)
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build local linux/amd64 image for hardened smoke tests
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: dora-roi-xbrl:test
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            REVISION=${{ github.sha }}
+
+      - name: Run hardened air-gapped non-root container smoke tests
+        run: |
+          set -euo pipefail
+          WORK_DIR="$(mktemp -d)"
+          OUT_DIR="$(mktemp -d)"
+          chmod 0755 "$WORK_DIR"
+          chmod 0777 "$OUT_DIR"
+          trap 'rm -rf "$WORK_DIR" "$OUT_DIR"' EXIT
+
+          # 1. Version & help inside hardened --network=none --read-only container
+          VER_OUT="$(docker run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --user 65534:65534 dora-roi-xbrl:test --version)"
+          echo "Container version: $VER_OUT"
+          echo "$VER_OUT" | grep -q "dora-roi-xbrl ${{ steps.meta.outputs.version }}"
+
+          # 2. In-memory 15-table demo validation (zero disk writes, --read-only)
+          docker run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --user 65534:65534 dora-roi-xbrl:test demo --json | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          assert d["valid"] is True and d["score"] == 100 and d["populatedTables"] == 15, d
+          print("In-memory demo PASS:", d["score"], d["populatedTables"])
+          '
+
+          # 3. Offline ISO 17442 LEI checksum checks (valid=0, invalid=1)
+          docker run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --user 65534:65534 dora-roi-xbrl:test lei 7LTWFZYICNSX8D621K86 --json
+          if docker run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --user 65534:65534 dora-roi-xbrl:test lei 529900BADLEICHECK000 --json; then
+            echo "ERROR: Invalid LEI unexpectedly exited 0" >&2
+            exit 1
+          fi
+
+          # 4. Generate valid & mutated invalid ZIP fixtures on host
+          PYTHONPATH=src python3 - "$WORK_DIR" <<'PY'
+          import sys, zipfile
+          from pathlib import Path
+          from dora_roi_xbrl.demo import SYNTHETIC_LEIS, build_demo_files, write_demo_package
+          from dora_roi_xbrl.lei import compute_valid_lei
+          from dora_roi_xbrl.loader import UTF8_BOM
+
+          work = Path(sys.argv[1])
+          write_demo_package(work / "valid-demo.zip", as_dir=False)
+
+          root, files = build_demo_files()
+          other_lei = compute_valid_lei("529900DOCKERFAIL01")
+          files["reports/parameters.csv"] = files["reports/parameters.csv"].decode("utf-8").replace(
+              SYNTHETIC_LEIS["parent_bank"], other_lei, 1
+          ).encode("utf-8")
+          files["reports/b_01.01.csv"] = UTF8_BOM + files["reports/b_01.01.csv"]
+          with zipfile.ZipFile(work / "broken-demo.zip", "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for rel, data in files.items():
+                  zf.writestr(f"{root}/{rel}", data)
+          PY
+          chmod 0644 "$WORK_DIR"/*.zip
+
+          # 5. Validate read-only mounted valid ZIP + emit SARIF/JSON to /out
+          docker run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --user 65534:65534 \
+            -v "$WORK_DIR:/data:ro" -v "$OUT_DIR:/out" \
+            dora-roi-xbrl:test validate /data/valid-demo.zip --strict --sarif /out/valid.sarif --json-out /out/valid.json
+          test -s "$OUT_DIR/valid.sarif"
+          test -s "$OUT_DIR/valid.json"
+
+          # 6. Validate read-only mounted broken ZIP -> must exit 1 with EBA-ERR-714 & EBA-PKG-BOM
+          set +e
+          BROKEN_JSON="$(docker run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --user 65534:65534 \
+            -v "$WORK_DIR:/data:ro" \
+            dora-roi-xbrl:test validate /data/broken-demo.zip --json)"
+          BROKEN_RC=$?
+          set -e
+          test "$BROKEN_RC" -eq 1
+          printf '%s' "$BROKEN_JSON" | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          ids = {i["ruleId"] for i in d["issues"]}
+          assert d["valid"] is False and "EBA-ERR-714" in ids and "EBA-PKG-BOM" in ids, ids
+          print("Broken ZIP negative gate PASS:", sorted(ids))
+          '
+
+          # 7. Verify GitLab CI / Jenkins entrypoint override works cleanly
+          docker run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --user 65534:65534 \
+            --entrypoint "" dora-roi-xbrl:test sh -c 'dora-roi --version'
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch GHCR container image
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            REVISION=${{ github.sha }}
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.repo_lower }}:latest
+            ghcr.io/${{ steps.meta.outputs.repo_lower }}:v${{ steps.meta.outputs.version }}
+            ghcr.io/${{ steps.meta.outputs.repo_lower }}:${{ steps.meta.outputs.version }}
+            ghcr.io/${{ steps.meta.outputs.repo_lower }}:${{ steps.meta.outputs.minor }}
+            ghcr.io/${{ steps.meta.outputs.repo_lower }}:sha-${{ steps.meta.outputs.short_sha }}

@@ -1,6 +1,7 @@
 # dora-roi-xbrl
 
 [![PyPI version](https://img.shields.io/pypi/v/dora-roi-xbrl.svg)](https://pypi.org/project/dora-roi-xbrl/)
+[![GHCR Container](https://img.shields.io/badge/GHCR-ghcr.io%2Feverlasting--data--labs%2Fdora--roi--xbrl-2496ED?logo=docker&logoColor=white)](https://github.com/everlasting-data-labs/dora-roi-xbrl/pkgs/container/dora-roi-xbrl)
 [![GitHub Actions Marketplace](https://img.shields.io/badge/GitHub%20Marketplace-DORA%20RoI%20xBRL--CSV%20Validator-2088FF?logo=githubactions&logoColor=white)](https://github.com/marketplace/actions/dora-roi-xbrl-csv-validator-eba-dpm-4-0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
@@ -80,6 +81,41 @@ jobs:
 - **Full 15-table EBA DPM 4.0 (Errata 5) coverage** — validates all templates from `b_01.01.csv` through `b_99.01.csv` plus XBRL Report Packages 1.0 manifests.
 - **CI/CD & Code Scanning native** — deterministic exit codes (`0` pass, `1` validation failure, `2` I/O/usage error), `--json`, `--sarif`, `--summary-out`, and `--strict`.
 - **100% offline & NDA-safe** — your confidential ICT third-party register never leaves your runner or laptop.
+
+---
+
+## Zero-Install Docker Container (`ghcr.io` — Air-Gapped, GitLab CI, Jenkins & Audit Laptops)
+
+For banks, insurers, and compliance teams that **ban `pip install` or local Python runtimes** on audit laptops or enterprise runners, run the official hardened non-root Alpine multi-arch (`linux/amd64`, `linux/arm64`) container directly with zero network access:
+
+```bash
+# Validate a local DORA RoI xBRL-CSV .zip or unpacked folder (read-only mount, zero network)
+docker run --rm --network=none --read-only \
+  -v "$PWD:/data:ro" \
+  ghcr.io/everlasting-data-labs/dora-roi-xbrl:latest \
+  validate /data/dora_roi_2026-12-31.zip --strict --json
+
+# Self-test with built-in 15-table synthetic EU bank demo (zero disk writes)
+docker run --rm --network=none --read-only \
+  ghcr.io/everlasting-data-labs/dora-roi-xbrl:latest demo
+
+# Verify ISO 17442 LEI MOD 97-10 checksums offline
+docker run --rm --network=none --read-only \
+  ghcr.io/everlasting-data-labs/dora-roi-xbrl:latest lei 7LTWFZYICNSX8D621K86
+```
+
+**GitLab CI / Jenkins / Azure DevOps snippet:**
+
+```yaml
+dora-roi-validate:
+  image:
+    name: ghcr.io/everlasting-data-labs/dora-roi-xbrl:v0.2.0
+    entrypoint: [""]
+  script:
+    - dora-roi validate ./dist/dora_roi_2026-12-31.zip --strict --json-out dora-report.json --sarif dora-roi.sarif
+```
+
+> Hardened by default: `USER 65534:65534` (`nobody`), pre-compiled stdlib bytecode, `pip` stripped, `--read-only` & `--cap-drop=ALL` compatible.
 
 ---
 
